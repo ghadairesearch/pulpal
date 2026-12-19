@@ -619,7 +619,7 @@ document.addEventListener('DOMContentLoaded', () => {
                         </label>
                         <label class="review-radio-option">
                             <input type="radio" name="image_fit" value="Partially fits">
-                            <span><strong>Partially fits:</strong> some findings match, but others do not, or it could also support another option.</span>
+                            <span><strong>Partially fits:</strong> some findings match, but others do not.</span>
                         </label>
                         <label class="review-radio-option">
                             <input type="radio" name="image_fit" value="Does not fit">
