@@ -5,8 +5,8 @@ Web app for the expert review of LLM-generated endodontic case-based MCQs.
 ## Reviewers and question sets
 
 Three reviewers (A, B, C). Each one sees the two question sets they belong to,
-so every question is rated by exactly two reviewers. A2 is an extra login with
-exactly A's questions and order; its reviews are saved separately from A's.
+so every question is rated by exactly two reviewers. A2 and B2 are extra logins with
+exactly A's (or B's) questions and order; their reviews are saved separately.
 
 | Reviewer | Question sets            | Questions |
 |----------|--------------------------|-----------|
@@ -14,6 +14,7 @@ exactly A's questions and order; its reviews are saved separately from A's.
 | B        | `pair_AB` + `pair_BC`    | 60        |
 | C        | `pair_AC` + `pair_BC`    | 60        |
 | A2       | same as A (copy)         | 60        |
+| B2       | same as B (copy)         | 60        |
 
 The question sets are in `question_sets/`. Each reviewer gets their 60 questions
 in a fixed mixed order (same order every time, different per reviewer), so the
@@ -37,6 +38,7 @@ lists any that are still missing; those questions show "Radiograph not available
 | `REVIEWER_B_CODE`   | access code for reviewer B               |
 | `REVIEWER_C_CODE`   | access code for reviewer C               |
 | `REVIEWER_A2_CODE`  | access code for A2 (copy of A)           |
+| `REVIEWER_B2_CODE`  | access code for B2 (copy of B)           |
 | `REVIEWER_A_NAME`…  | optional name shown after sign-in        |
 | `ADMIN_CODE`        | code for the admin page at `/admin`      |
 | `SECRET_KEY`        | optional; signs sign-in sessions         |

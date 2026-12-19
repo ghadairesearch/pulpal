@@ -50,9 +50,9 @@ USING_POSTGRES = bool(DATABASE_URL)
 ADMIN_CODE = os.getenv("ADMIN_CODE", "")
 TOKEN_LIFETIME_SECONDS = 30 * 24 * 3600
 
-REVIEWERS = ["A", "B", "C", "A2"]
+REVIEWERS = ["A", "B", "C", "A2", "B2"]
 # Extra logins that copy another reviewer's questions and order, with their own saved reviews.
-COPY_OF = {"A2": "A"}
+COPY_OF = {"A2": "A", "B2": "B"}
 
 
 def source_reviewer(reviewer):

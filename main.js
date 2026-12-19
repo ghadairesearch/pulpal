@@ -453,8 +453,11 @@ document.addEventListener('DOMContentLoaded', () => {
         if (!reviewFormContainerEl.querySelector('input[name="image_fit"]:checked')) {
             missing.push('Whether the radiograph fits the case');
         }
+        const fit = reviewFormContainerEl.querySelector('input[name="image_fit"]:checked');
         const comment = document.getElementById('image-comment-input');
-        if (!comment || !comment.value.trim()) missing.push('Comment on the radiograph');
+        if (fit && fit.value === 'Does not fit' && (!comment || !comment.value.trim())) {
+            missing.push('Explain why the radiograph does not fit');
+        }
         return missing;
     }
 
@@ -626,8 +629,10 @@ document.addEventListener('DOMContentLoaded', () => {
                             <span><strong>Does not fit:</strong> the radiograph does not match the case.</span>
                         </label>
                     </div>
-                    <label for="image-comment-input" class="reason-label image-comment-label">Comments on the radiograph (required):</label>
-                    <textarea id="image-comment-input" class="reason-textarea image-comment-input" rows="3" placeholder="For example: wrong tooth, image quality, findings that differ from the scenario..."></textarea>
+                    <div class="hidden" id="image-comment-wrap">
+                        <label for="image-comment-input" class="reason-label image-comment-label">Explain why the radiograph does not fit:</label>
+                        <textarea id="image-comment-input" class="reason-textarea image-comment-input" rows="3"></textarea>
+                    </div>
                 </div>
                 <button class="link-btn" type="button" id="back-to-step-1">← Back to Step 1</button>
             </div>
@@ -696,6 +701,14 @@ document.addEventListener('DOMContentLoaded', () => {
             </div>
         `;
 
+        // Show the explanation box only when "Does not fit" is chosen
+        const imageCommentWrapEl = document.getElementById('image-comment-wrap');
+        reviewFormContainerEl.querySelectorAll('input[name="image_fit"]').forEach(radio => {
+            radio.addEventListener('change', () => {
+                if (imageCommentWrapEl) imageCommentWrapEl.classList.toggle('hidden', radio.value !== 'Does not fit');
+            });
+        });
+
         const backBtn = document.getElementById('back-to-step-1');
         if (backBtn) backBtn.addEventListener('click', () => showReviewStep(1));
 
@@ -749,7 +762,7 @@ document.addEventListener('DOMContentLoaded', () => {
         const imageFitEl = reviewFormContainerEl.querySelector('input[name="image_fit"]:checked');
         const imageCommentEl = document.getElementById('image-comment-input');
         const imageFit = hasImage && imageFitEl ? imageFitEl.value : null;
-        const imageComment = hasImage && imageCommentEl ? imageCommentEl.value.trim() : '';
+        const imageComment = imageFit === 'Does not fit' && imageCommentEl ? imageCommentEl.value.trim() : '';
         const reviewCompleted = Boolean(
             (!hasImage || imageFit) &&
             usefulness &&
