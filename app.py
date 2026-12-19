@@ -355,7 +355,7 @@ CSV_FIELDS = [
     "inappropriate_explanation", "rated_difficulty", "original_difficulty",
     "distractor_quality_A", "distractor_quality_B", "distractor_quality_C", "distractor_quality_D",
     "explanation_accuracy_A", "explanation_accuracy_B", "explanation_accuracy_C", "explanation_accuracy_D",
-    "image_fit", "image_comment", "submitted_at",
+    "image_fit", "image_comment", "time_to_image_review_seconds", "submitted_at",
 ]
 
 

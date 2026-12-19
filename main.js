@@ -46,6 +46,8 @@ document.addEventListener('DOMContentLoaded', () => {
     let questionLoadedTime = null;
     let answerSelectedTime = null;
     let currentTimeToAnswerSec = 0;
+    let reviewStep = 1;
+    let imageStepStartTime = null;
 
     // Stats State
     let correctCount = 0;
@@ -210,6 +212,8 @@ document.addEventListener('DOMContentLoaded', () => {
     // Load Question
     async function loadNextQuestion() {
         hasAnswered = false;
+        reviewStep = 1;
+        imageStepStartTime = null;
         currentQuestionIndex++;
 
         // Reset UI
@@ -347,9 +351,28 @@ document.addEventListener('DOMContentLoaded', () => {
         // Render the Reviewer Rating Form
         renderReviewForm(correctKey, normalizedOptions);
 
-        nextBtnEl.textContent = currentQuestionIndex >= (currentQuestionData.total_cases_in_db || 30)
-            ? 'Finish Quiz'
-            : 'Next Question';
+        setNextButtonText();
+    }
+
+    function finalButtonText() {
+        return currentQuestionIndex >= myCases.length ? 'Submit Rating & Finish' : 'Submit Rating & Next Question';
+    }
+
+    function setNextButtonText() {
+        nextBtnEl.textContent = currentQuestionData.image && reviewStep === 1
+            ? 'Continue to Step 2: Radiograph'
+            : finalButtonText();
+    }
+
+    function showReviewStep(step) {
+        reviewStep = step;
+        const step1 = document.getElementById('review-step-1');
+        const step2 = document.getElementById('review-step-2');
+        if (step1) step1.classList.toggle('hidden', step !== 1);
+        if (step2) step2.classList.toggle('hidden', step !== 2);
+        if (step === 2 && !imageStepStartTime) imageStepStartTime = performance.now();
+        setNextButtonText();
+        if (quizRatingSectionEl) quizRatingSectionEl.scrollIntoView({ behavior: 'smooth', block: 'start' });
     }
 
     function renderAllExplanations(selectedKey, correctKey, normalizedOptions) {
@@ -502,8 +525,10 @@ document.addEventListener('DOMContentLoaded', () => {
             ? currentQuestionData.image.split('/').map(encodeURIComponent).join('/')
             : '';
         const imageReviewHtml = imageSrc ? `
+            <div class="review-step hidden" id="review-step-2">
+                <h3 class="review-panel-heading">Step 2 of 2: Radiograph Evaluation</h3>
                 <div class="review-block">
-                    <p class="review-question-label">5. Radiograph for this case</p>
+                    <p class="review-question-label">The radiograph below was selected for this case.</p>
                     <div class="review-image-wrap">
                         <img src="${imageSrc}" alt="Radiograph assigned to this case" class="review-image">
                     </div>
@@ -525,11 +550,14 @@ document.addEventListener('DOMContentLoaded', () => {
                     <label for="image-comment-input" class="reason-label image-comment-label">Comments on the radiograph (optional):</label>
                     <textarea id="image-comment-input" class="reason-textarea image-comment-input" rows="3" placeholder="For example: wrong tooth, image quality, findings that differ from the scenario..."></textarea>
                 </div>
+                <button class="link-btn" type="button" id="back-to-step-1">← Back to Step 1</button>
+            </div>
         ` : '';
 
         reviewFormContainerEl.innerHTML = `
             <div class="review-panel">
-                <h3 class="review-panel-heading">Question & Explanation Evaluation</h3>
+              <div class="review-step" id="review-step-1">
+                <h3 class="review-panel-heading">${imageSrc ? 'Step 1 of 2: ' : ''}Question & Explanation Evaluation</h3>
 
                 <!-- 1. Usefulness -->
                 <div class="review-block">
@@ -584,9 +612,13 @@ document.addEventListener('DOMContentLoaded', () => {
                         ${explanationsHtml}
                     </div>
                 </div>
+              </div>
                 ${imageReviewHtml}
             </div>
         `;
+
+        const backBtn = document.getElementById('back-to-step-1');
+        if (backBtn) backBtn.addEventListener('click', () => showReviewStep(1));
 
         // Toggle explanation textarea when Appropriate / Inappropriate is selected
         const usefulnessRadios = reviewFormContainerEl.querySelectorAll('input[name="q_usefulness"]');
@@ -678,7 +710,10 @@ document.addEventListener('DOMContentLoaded', () => {
             explanation_medical_accuracy: explanationRatings,
             image_reviewed: hasImage,
             image_fit: imageFit,
-            image_comment: imageComment
+            image_comment: imageComment,
+            time_to_image_review_seconds: hasImage && imageStepStartTime
+                ? Number(((reviewSubmittedTime - imageStepStartTime) / 1000).toFixed(2))
+                : null
         };
 
         // Save locally
@@ -715,6 +750,10 @@ document.addEventListener('DOMContentLoaded', () => {
 
     // Next Question event
     nextBtnEl.addEventListener('click', async () => {
+        if (currentQuestionData && currentQuestionData.image && reviewStep === 1) {
+            showReviewStep(2);
+            return;
+        }
         const valid = await collectAndSubmitReview();
         if (!valid) return;
 
