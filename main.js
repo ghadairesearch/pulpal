@@ -257,16 +257,6 @@ document.addEventListener('DOMContentLoaded', () => {
         // Question number in this reviewer's own order (arm and source id stay hidden)
         questionCounterEl.textContent = `Question ${currentQuestionIndex} of ${myCases.length}`;
 
-        // Radiograph assigned to this question, if any
-        if (currentQuestionData.image && questionImageEl) {
-            const parts = currentQuestionData.image.split('/');
-            questionImageEl.src = parts.map(encodeURIComponent).join('/');
-            questionImageEl.classList.remove('hidden');
-            if (imageWrapperEl) imageWrapperEl.classList.remove('empty-image-space');
-        } else if (currentQuestionData.image_missing && imageNoteEl) {
-            imageNoteEl.classList.remove('hidden');
-        }
-
         // Update Question Text
         questionTextEl.textContent = currentQuestionData.question;
 
@@ -507,6 +497,36 @@ document.addEventListener('DOMContentLoaded', () => {
             `;
         }).join('');
 
+        // 5. Radiograph evaluation, only for questions that have an assigned image
+        const imageSrc = currentQuestionData.image
+            ? currentQuestionData.image.split('/').map(encodeURIComponent).join('/')
+            : '';
+        const imageReviewHtml = imageSrc ? `
+                <div class="review-block">
+                    <p class="review-question-label">5. Radiograph for this case</p>
+                    <div class="review-image-wrap">
+                        <img src="${imageSrc}" alt="Radiograph assigned to this case" class="review-image">
+                    </div>
+                    <p class="review-question-label">Does this radiograph fit the clinical scenario of the question?</p>
+                    <div class="review-radio-list">
+                        <label class="review-radio-option">
+                            <input type="radio" name="image_fit" value="Fits">
+                            <span><strong>Fits:</strong> the radiograph matches the case and the correct diagnosis.</span>
+                        </label>
+                        <label class="review-radio-option">
+                            <input type="radio" name="image_fit" value="Partially fits">
+                            <span><strong>Partially fits:</strong> some findings match, but others do not, or it could also support another option.</span>
+                        </label>
+                        <label class="review-radio-option">
+                            <input type="radio" name="image_fit" value="Does not fit">
+                            <span><strong>Does not fit:</strong> the radiograph does not match the case.</span>
+                        </label>
+                    </div>
+                    <label for="image-comment-input" class="reason-label image-comment-label">Comments on the radiograph (optional):</label>
+                    <textarea id="image-comment-input" class="reason-textarea image-comment-input" rows="3" placeholder="For example: wrong tooth, image quality, findings that differ from the scenario..."></textarea>
+                </div>
+        ` : '';
+
         reviewFormContainerEl.innerHTML = `
             <div class="review-panel">
                 <h3 class="review-panel-heading">Question & Explanation Evaluation</h3>
@@ -564,6 +584,7 @@ document.addEventListener('DOMContentLoaded', () => {
                         ${explanationsHtml}
                     </div>
                 </div>
+                ${imageReviewHtml}
             </div>
         `;
 
@@ -613,7 +634,13 @@ document.addEventListener('DOMContentLoaded', () => {
         const inappropriateExplanation = usefulness === 'Inappropriate' && reasonInputEl
             ? reasonInputEl.value.trim()
             : '';
+        const hasImage = Boolean(currentQuestionData.image);
+        const imageFitEl = reviewFormContainerEl.querySelector('input[name="image_fit"]:checked');
+        const imageCommentEl = document.getElementById('image-comment-input');
+        const imageFit = hasImage && imageFitEl ? imageFitEl.value : null;
+        const imageComment = hasImage && imageCommentEl ? imageCommentEl.value.trim() : '';
         const reviewCompleted = Boolean(
+            (!hasImage || imageFit) &&
             usefulness &&
             ratedDifficulty &&
             Object.keys(distractorRatings).length === distractors.length &&
@@ -648,7 +675,10 @@ document.addEventListener('DOMContentLoaded', () => {
             inappropriate_explanation: inappropriateExplanation,
             rated_difficulty: ratedDifficulty,
             distractor_quality: distractorRatings,
-            explanation_medical_accuracy: explanationRatings
+            explanation_medical_accuracy: explanationRatings,
+            image_reviewed: hasImage,
+            image_fit: imageFit,
+            image_comment: imageComment
         };
 
         // Save locally

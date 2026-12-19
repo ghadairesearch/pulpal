@@ -1028,3 +1028,34 @@ h1, h2, h3 {
     border-radius: var(--radius-md);
     font-size: 0.9rem;
 }
+
+/* Radiograph inside the review form */
+.review-image-wrap {
+    background: #0f172a;
+    border-radius: var(--radius-md);
+    overflow: hidden;
+    margin: 0.5rem 0 1.25rem;
+    display: flex;
+    justify-content: center;
+}
+
+.review-image {
+    max-width: 100%;
+    max-height: 480px;
+    object-fit: contain;
+    display: block;
+}
+
+.reason-label.image-comment-label {
+    color: var(--text-main);
+}
+
+.reason-textarea.image-comment-input {
+    border-color: var(--border);
+    background: var(--white);
+}
+
+.reason-textarea.image-comment-input:focus {
+    border-color: var(--primary);
+    outline: none;
+}
