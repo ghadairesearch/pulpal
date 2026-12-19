@@ -50,7 +50,17 @@ USING_POSTGRES = bool(DATABASE_URL)
 ADMIN_CODE = os.getenv("ADMIN_CODE", "")
 TOKEN_LIFETIME_SECONDS = 30 * 24 * 3600
 
-REVIEWERS = ["A", "B", "C"]
+REVIEWERS = ["A", "B", "C", "A2"]
+# Extra logins that copy another reviewer's questions and order, with their own saved reviews.
+COPY_OF = {"A2": "A"}
+
+
+def source_reviewer(reviewer):
+    return COPY_OF.get(reviewer, reviewer)
+
+
+def pairs_for(reviewer):
+    return [p for p in PAIRS if source_reviewer(reviewer) in p]
 PAIRS = ["AB", "AC", "BC"]
 # Fixed seed so each reviewer always gets the same mixed order (needed for resuming).
 ORDER_SEED = 20261219
@@ -155,9 +165,9 @@ def radiograph_available(filename):
 
 
 def questions_for(reviewer):
-    pairs = [p for p in PAIRS if reviewer in p]
+    pairs = pairs_for(reviewer)
     questions = [q for p in pairs for q in QUESTION_SETS[p]]
-    order = random.Random(f"{ORDER_SEED}-{reviewer}")
+    order = random.Random(f"{ORDER_SEED}-{source_reviewer(reviewer)}")
     questions = sorted(questions, key=lambda q: q["_item_id"])
     order.shuffle(questions)
     return questions
@@ -267,7 +277,7 @@ def my_cases(reviewer=Depends(current_reviewer)):
 def save_review(payload: Dict[str, Any], reviewer=Depends(current_reviewer)):
     key = str(payload.get("item_id", ""))
     question = ALL_ITEMS.get(key)
-    if question is None or reviewer not in question["_pair"]:
+    if question is None or question["_pair"] not in pairs_for(reviewer):
         raise HTTPException(status_code=403, detail="This question is not assigned to you")
 
     review = dict(payload)
@@ -334,7 +344,8 @@ def admin_status(_=Depends(require_admin)):
             "username": reviewer,
             "display_name": reviewer_name(reviewer),
             "code_set": bool(reviewer_code(reviewer)),
-            "pairs": [p for p in PAIRS if reviewer in p],
+            "pairs": pairs_for(reviewer),
+            "copy_of": COPY_OF.get(reviewer),
             "assigned": len(assigned),
             "submitted": len(done & {q["_item_id"] for q in assigned}),
         })

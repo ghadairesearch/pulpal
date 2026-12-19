@@ -40,7 +40,8 @@ document.addEventListener('DOMContentLoaded', () => {
         rows.innerHTML = '';
         data.reviewers.forEach(r => {
             const tr = document.createElement('tr');
-            tr.appendChild(cell(r.display_name === `Reviewer ${r.username}` ? r.username : `${r.username} (${r.display_name})`));
+            const label = r.display_name === `Reviewer ${r.username}` ? r.username : `${r.username} (${r.display_name})`;
+            tr.appendChild(cell(r.copy_of ? `${label} — copy of ${r.copy_of}` : label));
             tr.appendChild(cell(r.pairs.map(p => `pair ${p}`).join(' + ')));
             tr.appendChild(cell(`${r.submitted} / ${r.assigned}`));
             tr.appendChild(cell(r.code_set ? 'Set' : 'Not set: this reviewer cannot sign in'));
