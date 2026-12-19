@@ -1059,3 +1059,8 @@ h1, h2, h3 {
     border-color: var(--primary);
     outline: none;
 }
+
+.review-validation-msg ul {
+    margin: 0.4rem 0 0;
+    padding-left: 1.2rem;
+}

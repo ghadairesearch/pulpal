@@ -6,6 +6,7 @@ document.addEventListener('DOMContentLoaded', () => {
     const imageLoaderEl = document.getElementById('image-loader');
     const imageWrapperEl = document.getElementById('image-wrapper');
     const imageNoteEl = document.getElementById('image-note');
+    const imageAreaEl = document.querySelector('.image-area');
     const questionTextEl = document.getElementById('question-text');
     const optionsContainerEl = document.getElementById('options-container');
     const feedbackPanelEl = document.getElementById('feedback-panel');
@@ -235,7 +236,12 @@ document.addEventListener('DOMContentLoaded', () => {
         }
         optionsContainerEl.innerHTML = '';
 
-        // Clear the previous radiograph
+        // Step 1 has no image box; the question text uses the full width
+        if (imageAreaEl) {
+            imageAreaEl.classList.add('hidden');
+        }
+        const lowerSectionEl = document.querySelector('.quiz-lower-section');
+        if (lowerSectionEl) lowerSectionEl.classList.remove('hidden');
         if (questionImageEl) {
             questionImageEl.removeAttribute('src');
             questionImageEl.classList.add('hidden');
@@ -371,8 +377,85 @@ document.addEventListener('DOMContentLoaded', () => {
         if (step1) step1.classList.toggle('hidden', step !== 1);
         if (step2) step2.classList.toggle('hidden', step !== 2);
         if (step === 2 && !imageStepStartTime) imageStepStartTime = performance.now();
+        hideValidation();
+
+        // Step 2: radiograph sits next to the question stem in the question box;
+        // the explanations are put away so the stem, image and rating are together.
+        const showImage = step === 2 && Boolean(currentQuestionData.image);
+        if (imageAreaEl) imageAreaEl.classList.toggle('hidden', !showImage);
+        if (questionImageEl) {
+            if (showImage) {
+                questionImageEl.src = currentQuestionData.image.split('/').map(encodeURIComponent).join('/');
+                questionImageEl.classList.remove('hidden');
+            } else {
+                questionImageEl.classList.add('hidden');
+            }
+        }
+        if (imageWrapperEl) imageWrapperEl.classList.toggle('empty-image-space', !showImage);
+        // Step 2 shows only the stem, the radiograph and the radiograph rating:
+        // the answer options, explanations and step-1 ratings are hidden.
+        const lowerSectionEl = document.querySelector('.quiz-lower-section');
+        if (lowerSectionEl) lowerSectionEl.classList.toggle('hidden', step === 2);
+
         setNextButtonText();
-        if (quizRatingSectionEl) quizRatingSectionEl.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        const target = step === 2 ? quizCardEl : quizRatingSectionEl;
+        if (target) target.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
+
+    function showValidation(missing) {
+        if (!reviewValidationMsgEl) return;
+        reviewValidationMsgEl.innerHTML = '';
+        const title = document.createElement('strong');
+        title.textContent = 'Please complete before continuing:';
+        const list = document.createElement('ul');
+        missing.forEach(item => {
+            const li = document.createElement('li');
+            li.textContent = item;
+            list.appendChild(li);
+        });
+        reviewValidationMsgEl.appendChild(title);
+        reviewValidationMsgEl.appendChild(list);
+        reviewValidationMsgEl.classList.remove('hidden');
+    }
+
+    function hideValidation() {
+        if (reviewValidationMsgEl) {
+            reviewValidationMsgEl.classList.add('hidden');
+            reviewValidationMsgEl.innerHTML = '';
+        }
+    }
+
+    // Everything in step 1 that has not been answered yet
+    function missingStep1Items() {
+        const missing = [];
+        const checked = name => reviewFormContainerEl.querySelector(`input[name="${name}"]:checked`);
+        const usefulness = checked('q_usefulness');
+        if (!usefulness) missing.push('1. Usefulness of the question');
+        if (usefulness && usefulness.value === 'Inappropriate') {
+            const reason = document.getElementById('inappropriate-reason-input');
+            if (!reason || !reason.value.trim()) missing.push('1. Reason why the question is inappropriate');
+        }
+        if (!checked('q_difficulty')) missing.push('2. Difficulty of the question');
+        currentNormalizedOptions
+            .filter(opt => opt.key !== currentCorrectKey)
+            .forEach(opt => {
+                if (!checked(`distractor_quality_${opt.key}`)) missing.push(`3. Distractor quality for option ${opt.key}`);
+            });
+        currentNormalizedOptions.forEach(opt => {
+            if (!checked(`explanation_accuracy_${opt.key}`)) missing.push(`4. Explanation accuracy for option ${opt.key}`);
+        });
+        return missing;
+    }
+
+    // Everything in step 2 that has not been answered yet
+    function missingStep2Items() {
+        const missing = [];
+        if (!reviewFormContainerEl.querySelector('input[name="image_fit"]:checked')) {
+            missing.push('Whether the radiograph fits the case');
+        }
+        const comment = document.getElementById('image-comment-input');
+        if (!comment || !comment.value.trim()) missing.push('Comment on the radiograph');
+        return missing;
     }
 
     function renderAllExplanations(selectedKey, correctKey, normalizedOptions) {
@@ -528,11 +611,7 @@ document.addEventListener('DOMContentLoaded', () => {
             <div class="review-step hidden" id="review-step-2">
                 <h3 class="review-panel-heading">Step 2 of 2: Radiograph Evaluation</h3>
                 <div class="review-block">
-                    <p class="review-question-label">The radiograph below was selected for this case.</p>
-                    <div class="review-image-wrap">
-                        <img src="${imageSrc}" alt="Radiograph assigned to this case" class="review-image">
-                    </div>
-                    <p class="review-question-label">Does this radiograph fit the clinical scenario of the question?</p>
+                    <p class="review-question-label">Look at the radiograph shown next to the question above. Does it fit the clinical scenario of the question?</p>
                     <div class="review-radio-list">
                         <label class="review-radio-option">
                             <input type="radio" name="image_fit" value="Fits">
@@ -547,7 +626,7 @@ document.addEventListener('DOMContentLoaded', () => {
                             <span><strong>Does not fit:</strong> the radiograph does not match the case.</span>
                         </label>
                     </div>
-                    <label for="image-comment-input" class="reason-label image-comment-label">Comments on the radiograph (optional):</label>
+                    <label for="image-comment-input" class="reason-label image-comment-label">Comments on the radiograph (required):</label>
                     <textarea id="image-comment-input" class="reason-textarea image-comment-input" rows="3" placeholder="For example: wrong tooth, image quality, findings that differ from the scenario..."></textarea>
                 </div>
                 <button class="link-btn" type="button" id="back-to-step-1">← Back to Step 1</button>
@@ -750,9 +829,15 @@ document.addEventListener('DOMContentLoaded', () => {
 
     // Next Question event
     nextBtnEl.addEventListener('click', async () => {
-        if (currentQuestionData && currentQuestionData.image && reviewStep === 1) {
-            showReviewStep(2);
-            return;
+        if (currentQuestionData && currentQuestionData.image) {
+            if (reviewStep === 1) {
+                const missing = missingStep1Items();
+                if (missing.length) { showValidation(missing); return; }
+                showReviewStep(2);
+                return;
+            }
+            const missing = missingStep2Items();
+            if (missing.length) { showValidation(missing); return; }
         }
         const valid = await collectAndSubmitReview();
         if (!valid) return;
