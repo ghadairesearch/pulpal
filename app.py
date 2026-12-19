@@ -1,259 +1,416 @@
-from fastapi import FastAPI, HTTPException, Query
+"""Pulpal review app.
+
+Reviewers A, B and C each sign in with their own access code. Each reviewer
+sees the question sets of the two pairs they belong to:
+
+    A -> pair_AB + pair_AC
+    B -> pair_AB + pair_BC
+    C -> pair_AC + pair_BC
+
+so every question is reviewed by exactly two reviewers.
+
+Environment variables (set them in Render, never in the repo):
+    REVIEWER_A_CODE, REVIEWER_B_CODE, REVIEWER_C_CODE   access codes
+    REVIEWER_A_NAME, ...                                 optional display names
+    ADMIN_CODE                                           code for /admin
+    SECRET_KEY                                           optional; signs sign-in tokens
+    DATABASE_URL                                         PostgreSQL (SQLite if unset)
+"""
+from fastapi import FastAPI, HTTPException, Header, Depends
 from fastapi.staticfiles import StaticFiles
-from fastapi.responses import FileResponse
-from pydantic import BaseModel
-from typing import Optional, Dict, Any, List
+from fastapi.responses import FileResponse, Response
+from typing import Optional, Dict, Any
 from datetime import datetime, timezone
-import json
+import base64
 import csv
-import random
+import hashlib
+import hmac
+import io
+import json
 import os
+import random
+import re
+import secrets
 import sqlite3
+import time
 
 try:
     import psycopg
-    from psycopg.types.json import Jsonb
 except ImportError:
     psycopg = None
-    Jsonb = None
 
 app = FastAPI()
 
-cases_db = []
-cases_mtime = 0
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
-CASES_FILE = os.path.join(BASE_DIR, "cases.json")
+QUESTION_SETS_DIR = os.path.join(BASE_DIR, "question_sets")
+RADIOGRAPHS_DIR = os.path.join(BASE_DIR, "radiographs")
 REVIEWS_DB_FILE = os.path.join(BASE_DIR, "reviews.db")
-REVIEWS_FILE = os.path.join(BASE_DIR, "reviews.json")
-REVIEWS_CSV_FILE = os.path.join(BASE_DIR, "reviews.csv")
 DATABASE_URL = os.getenv("DATABASE_URL")
 USING_POSTGRES = bool(DATABASE_URL)
+ADMIN_CODE = os.getenv("ADMIN_CODE", "")
+TOKEN_LIFETIME_SECONDS = 30 * 24 * 3600
+
+REVIEWERS = ["A", "B", "C"]
+PAIRS = ["AB", "AC", "BC"]
+# Fixed seed so each reviewer always gets the same mixed order (needed for resuming).
+ORDER_SEED = 20261219
+
+# Fields that would unblind a reviewer; they stay on the server.
+HIDDEN_FIELDS = {
+    "approach", "arm", "target_diagnosis", "generation_seed", "shuffle_seed",
+    "shuffle_check_needed", "assigned_findings", "recovered_from",
+    "recovered_from_raw_response", "radiograph", "option_order",
+}
 
 
-def get_reviews_connection():
+# ---------------------------------------------------------------- database
+
+def get_connection():
     if USING_POSTGRES:
         if psycopg is None:
             raise RuntimeError("DATABASE_URL is set, but psycopg is not installed")
         return psycopg.connect(DATABASE_URL)
-    connection = sqlite3.connect(REVIEWS_DB_FILE, timeout=30)
-    connection.row_factory = sqlite3.Row
-    return connection
+    return sqlite3.connect(REVIEWS_DB_FILE, timeout=30)
 
 
-def initialize_reviews_database():
-    with get_reviews_connection() as connection:
-        if USING_POSTGRES:
-            connection.execute("""
-                CREATE TABLE IF NOT EXISTS reviews (
-                    question_id TEXT PRIMARY KEY,
-                    payload JSONB NOT NULL,
-                    submitted_at TIMESTAMPTZ NOT NULL
-                )
-            """)
-        else:
-            connection.execute("""
-                CREATE TABLE IF NOT EXISTS reviews (
-                    question_id TEXT PRIMARY KEY,
-                    payload TEXT NOT NULL,
-                    submitted_at TEXT NOT NULL
-                )
-            """)
-        count = connection.execute("SELECT COUNT(*) FROM reviews").fetchone()[0]
-
-        # One-time migration of reviews collected before SQLite was introduced.
-        if count == 0 and os.path.exists(REVIEWS_FILE):
-            try:
-                with open(REVIEWS_FILE, "r", encoding="utf-8") as f:
-                    existing_reviews = json.load(f)
-                for review in existing_reviews:
-                    question_id = review.get("question_id")
-                    if question_id is None:
-                        continue
-                    submitted_at = review.get("submitted_at") or utc_now()
-                    review["submitted_at"] = submitted_at
-                    upsert_review(connection, str(question_id), review, submitted_at)
-            except (OSError, json.JSONDecodeError, TypeError):
-                pass
-
-
-def read_reviews():
-    with get_reviews_connection() as connection:
-        rows = connection.execute(
-            "SELECT payload FROM reviews ORDER BY submitted_at, question_id"
-        ).fetchall()
-    reviews = []
-    for row in rows:
-        payload = row[0] if USING_POSTGRES else row["payload"]
-        reviews.append(payload if isinstance(payload, dict) else json.loads(payload))
-    return reviews
+def sql(statement):
+    """Queries are written with ? placeholders; PostgreSQL needs %s."""
+    return statement.replace("?", "%s") if USING_POSTGRES else statement
 
 
 def utc_now():
     return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
 
 
-def upsert_review(connection, question_id, payload, submitted_at):
-    if USING_POSTGRES:
-        connection.execute(
-            """
-            INSERT INTO reviews (question_id, payload, submitted_at)
-            VALUES (%s, %s, %s)
-            ON CONFLICT(question_id) DO UPDATE SET
-                payload = excluded.payload,
-                submitted_at = excluded.submitted_at
-            """,
-            (question_id, Jsonb(payload), submitted_at),
-        )
-    else:
-        connection.execute(
-            """
-            INSERT INTO reviews (question_id, payload, submitted_at)
-            VALUES (?, ?, ?)
-            ON CONFLICT(question_id) DO UPDATE SET
-                payload = excluded.payload,
-                submitted_at = excluded.submitted_at
-            """,
-            (question_id, json.dumps(payload, ensure_ascii=False), submitted_at),
-        )
+def initialize_database():
+    with get_connection() as connection:
+        connection.execute("""
+            CREATE TABLE IF NOT EXISTS app_settings (
+                key TEXT PRIMARY KEY,
+                value TEXT NOT NULL
+            )
+        """)
+        connection.execute("""
+            CREATE TABLE IF NOT EXISTS reviewer_reviews (
+                reviewer TEXT NOT NULL,
+                item_id TEXT NOT NULL,
+                payload TEXT NOT NULL,
+                submitted_at TEXT NOT NULL,
+                PRIMARY KEY (reviewer, item_id)
+            )
+        """)
+        if not os.getenv("SECRET_KEY"):
+            row = connection.execute(sql("SELECT value FROM app_settings WHERE key = ?"), ("secret_key",)).fetchone()
+            if row is None:
+                connection.execute(
+                    sql("INSERT INTO app_settings (key, value) VALUES (?, ?)"),
+                    ("secret_key", secrets.token_hex(32)),
+                )
 
-def load_database():
-    global cases_db, cases_mtime
-    if os.path.exists(CASES_FILE):
-        mtime = os.path.getmtime(CASES_FILE)
-        if mtime != cases_mtime or not cases_db:
-            with open(CASES_FILE, "r", encoding="utf-8") as f:
-                cases_db = json.load(f)
-            cases_mtime = mtime
 
-# Load database into memory at startup
-load_database()
-initialize_reviews_database()
+# ---------------------------------------------------------------- questions
 
-@app.get("/api/cases")
-def get_all_cases():
-    load_database()
-    return cases_db
+def humanize(label):
+    """'SymptomaticIrreversiblePulpitisWithNormalApicalTissues' ->
+    'Symptomatic Irreversible Pulpitis with Normal Apical Tissues'."""
+    if not isinstance(label, str) or " " in label.strip():
+        return label
+    words = re.findall(r"[A-Z]+(?=[A-Z][a-z]|$)|[A-Z]?[a-z]+|\d+", label)
+    small = {"with", "and", "of", "or", "to", "in"}
+    return " ".join(w.lower() if i > 0 and w.lower() in small else w for i, w in enumerate(words)) or label
 
-@app.get("/api/case/random")
-def get_random_case(index: Optional[int] = Query(default=None)):
-    load_database()
-                
-    if not cases_db:
-        return {
-            "question": "Error: Database is empty. Please generate cases first.",
-            "options": {"A": "Error", "B": "Error", "C": "Error", "D": "Error"},
-            "option_analysis": {},
-            "image": ""
-        }
-            
-    if index is not None and 0 <= index < len(cases_db):
-        case = cases_db[index]
-    else:
-        case = random.choice(cases_db)
-    case_with_meta = dict(case)
-    case_with_meta["total_cases_in_db"] = len(cases_db)
-    return case_with_meta
 
-def write_reviews_csv(reviews: List[Dict[str, Any]]):
-    fieldnames = [
-        "question_id",
-        "selected_option",
-        "correct_option",
-        "answered_correctly",
-        "time_to_answer_seconds",
-        "time_to_review_seconds",
-        "total_question_time_seconds",
-        "usefulness",
-        "inappropriate_explanation",
-        "rated_difficulty",
-        "original_difficulty",
-        "distractor_quality_A",
-        "distractor_quality_B",
-        "distractor_quality_C",
-        "distractor_quality_D",
-        "explanation_accuracy_A",
-        "explanation_accuracy_B",
-        "explanation_accuracy_C",
-        "explanation_accuracy_D",
-        "submitted_at"
-    ]
-    with open(REVIEWS_CSV_FILE, "w", encoding="utf-8-sig", newline="") as f:
-        writer = csv.DictWriter(f, fieldnames=fieldnames)
-        writer.writeheader()
-        for r in reviews:
-            dq = r.get("distractor_quality") or {}
-            ea = r.get("explanation_medical_accuracy") or {}
-            writer.writerow({
-                "question_id": r.get("question_id"),
-                "selected_option": r.get("selected_option"),
-                "correct_option": r.get("correct_option"),
-                "answered_correctly": r.get("answered_correctly"),
-                "time_to_answer_seconds": r.get("time_to_answer_seconds"),
-                "time_to_review_seconds": r.get("time_to_review_seconds"),
-                "total_question_time_seconds": r.get("total_question_time_seconds"),
-                "usefulness": r.get("usefulness"),
-                "inappropriate_explanation": r.get("inappropriate_explanation", ""),
-                "rated_difficulty": r.get("rated_difficulty"),
-                "original_difficulty": r.get("question_difficulty_label"),
-                "distractor_quality_A": dq.get("A", ""),
-                "distractor_quality_B": dq.get("B", ""),
-                "distractor_quality_C": dq.get("C", ""),
-                "distractor_quality_D": dq.get("D", ""),
-                "explanation_accuracy_A": ea.get("A", ""),
-                "explanation_accuracy_B": ea.get("B", ""),
-                "explanation_accuracy_C": ea.get("C", ""),
-                "explanation_accuracy_D": ea.get("D", ""),
-                "submitted_at": r.get("submitted_at", "")
-            })
+def item_id(question):
+    return f"{question.get('arm', 'arm')}:{question.get('question_id')}"
+
+
+def load_question_sets():
+    sets = {}
+    for pair in PAIRS:
+        path = os.path.join(QUESTION_SETS_DIR, f"pair_{pair}.json")
+        if not os.path.exists(path):
+            raise RuntimeError(f"Missing question set: {path}")
+        with open(path, "r", encoding="utf-8") as f:
+            questions = json.load(f)
+        for q in questions:
+            q["_item_id"] = item_id(q)
+            q["_pair"] = pair
+        sets[pair] = questions
+    return sets
+
+
+QUESTION_SETS = load_question_sets()
+ALL_ITEMS = {q["_item_id"]: q for qs in QUESTION_SETS.values() for q in qs}
+if len(ALL_ITEMS) != sum(len(qs) for qs in QUESTION_SETS.values()):
+    raise RuntimeError("Two questions share the same arm and question_id")
+
+
+def radiograph_file(question):
+    radiograph = question.get("radiograph") or {}
+    return radiograph.get("image_file") or ""
+
+
+def radiograph_available(filename):
+    return bool(filename) and os.path.isfile(os.path.join(RADIOGRAPHS_DIR, filename))
+
+
+def questions_for(reviewer):
+    pairs = [p for p in PAIRS if reviewer in p]
+    questions = [q for p in pairs for q in QUESTION_SETS[p]]
+    order = random.Random(f"{ORDER_SEED}-{reviewer}")
+    questions = sorted(questions, key=lambda q: q["_item_id"])
+    order.shuffle(questions)
+    return questions
+
+
+def public_question(question):
+    """What the browser is allowed to see."""
+    shown = {k: v for k, v in question.items() if k not in HIDDEN_FIELDS and not k.startswith("_")}
+    shown["item_id"] = question["_item_id"]
+    shown["options"] = {k: humanize(v) for k, v in (question.get("options") or {}).items()}
+    image = radiograph_file(question)
+    shown["image"] = f"radiographs/{image}" if radiograph_available(image) else ""
+    shown["image_missing"] = bool(image) and not radiograph_available(image)
+    return shown
+
+
+# ---------------------------------------------------------------- sign-in
+
+def secret_key():
+    env_key = os.getenv("SECRET_KEY")
+    if env_key:
+        return env_key.encode()
+    with get_connection() as connection:
+        row = connection.execute(sql("SELECT value FROM app_settings WHERE key = ?"), ("secret_key",)).fetchone()
+    return row[0].encode()
+
+
+def reviewer_code(reviewer):
+    return os.getenv(f"REVIEWER_{reviewer}_CODE", "")
+
+
+def reviewer_name(reviewer):
+    return os.getenv(f"REVIEWER_{reviewer}_NAME", "") or f"Reviewer {reviewer}"
+
+
+def make_token(role, subject):
+    body = json.dumps({"role": role, "sub": subject, "exp": int(time.time()) + TOKEN_LIFETIME_SECONDS})
+    body_b64 = base64.urlsafe_b64encode(body.encode()).decode().rstrip("=")
+    signature = hmac.new(secret_key(), body_b64.encode(), hashlib.sha256).hexdigest()
+    return f"{body_b64}.{signature}"
+
+
+def read_token(authorization):
+    if not authorization or not authorization.startswith("Bearer "):
+        raise HTTPException(status_code=401, detail="Please sign in")
+    try:
+        body_b64, signature = authorization[len("Bearer "):].split(".", 1)
+        expected = hmac.new(secret_key(), body_b64.encode(), hashlib.sha256).hexdigest()
+        if not hmac.compare_digest(signature, expected):
+            raise ValueError
+        body = json.loads(base64.urlsafe_b64decode(body_b64 + "=" * (-len(body_b64) % 4)))
+    except (ValueError, json.JSONDecodeError):
+        raise HTTPException(status_code=401, detail="Please sign in")
+    if body.get("exp", 0) < time.time():
+        raise HTTPException(status_code=401, detail="Your session has expired. Please sign in again")
+    return body
+
+
+def current_reviewer(authorization: Optional[str] = Header(default=None)):
+    body = read_token(authorization)
+    if body.get("role") != "reviewer" or body.get("sub") not in REVIEWERS:
+        raise HTTPException(status_code=401, detail="Please sign in as a reviewer")
+    return body["sub"]
+
+
+def require_admin(authorization: Optional[str] = Header(default=None)):
+    if read_token(authorization).get("role") != "admin":
+        raise HTTPException(status_code=403, detail="Admin sign-in required")
+    return True
+
+
+initialize_database()
+
+
+# ---------------------------------------------------------------- reviewer API
+
+@app.post("/api/login")
+def login(payload: Dict[str, Any]):
+    reviewer = str(payload.get("username", "")).strip().upper()
+    code = str(payload.get("code", ""))
+    expected = reviewer_code(reviewer) if reviewer in REVIEWERS else ""
+    if not expected or not hmac.compare_digest(code, expected):
+        raise HTTPException(status_code=401, detail="Wrong reviewer name or access code")
+    return {"token": make_token("reviewer", reviewer), "username": reviewer, "display_name": reviewer_name(reviewer)}
+
+
+def reviewed_items(reviewer):
+    with get_connection() as connection:
+        rows = connection.execute(
+            sql("SELECT item_id FROM reviewer_reviews WHERE reviewer = ?"), (reviewer,)
+        ).fetchall()
+    return {row[0] for row in rows}
+
+
+@app.get("/api/me/cases")
+def my_cases(reviewer=Depends(current_reviewer)):
+    done = reviewed_items(reviewer)
+    cases = []
+    for question in questions_for(reviewer):
+        shown = public_question(question)
+        shown["reviewed"] = question["_item_id"] in done
+        cases.append(shown)
+    return {"username": reviewer, "display_name": reviewer_name(reviewer), "cases": cases}
+
 
 @app.post("/api/review")
-def save_review(payload: Dict[str, Any]):
-    q_id = payload.get("question_id")
-    if q_id is None:
-        raise HTTPException(status_code=422, detail="question_id is required")
+def save_review(payload: Dict[str, Any], reviewer=Depends(current_reviewer)):
+    key = str(payload.get("item_id", ""))
+    question = ALL_ITEMS.get(key)
+    if question is None or reviewer not in question["_pair"]:
+        raise HTTPException(status_code=403, detail="This question is not assigned to you")
 
-    payload = dict(payload)
-    payload["submitted_at"] = utc_now()
-    with get_reviews_connection() as connection:
-        upsert_review(connection, str(q_id), payload, payload["submitted_at"])
-    reviews = read_reviews()
+    review = dict(payload)
+    review.update({
+        "reviewer": reviewer,
+        "item_id": key,
+        "pair": question["_pair"],
+        "arm": question.get("arm"),
+        "question_id": question.get("question_id"),
+        "target_diagnosis": question.get("target_diagnosis"),
+        "radiograph_file": radiograph_file(question),
+        "radiograph_shown": radiograph_available(radiograph_file(question)),
+        "submitted_at": utc_now(),
+    })
+    with get_connection() as connection:
+        connection.execute(
+            sql("""
+                INSERT INTO reviewer_reviews (reviewer, item_id, payload, submitted_at)
+                VALUES (?, ?, ?, ?)
+                ON CONFLICT(reviewer, item_id) DO UPDATE SET
+                    payload = excluded.payload,
+                    submitted_at = excluded.submitted_at
+            """),
+            (reviewer, key, json.dumps(review, ensure_ascii=False), review["submitted_at"]),
+        )
+    return {"status": "ok"}
 
-    # Best-effort local exports; PostgreSQL remains the source of truth on Render.
-    try:
-        with open(REVIEWS_FILE, "w", encoding="utf-8") as f:
-            json.dump(reviews, f, indent=2, ensure_ascii=False)
-        write_reviews_csv(reviews)
-    except OSError:
-        pass
-    return {"status": "ok", "total_reviews": len(reviews)}
 
-@app.get("/api/reviews")
-def get_reviews():
+def read_reviews(reviewer=None):
+    with get_connection() as connection:
+        if reviewer is None:
+            rows = connection.execute("SELECT payload FROM reviewer_reviews ORDER BY reviewer, submitted_at").fetchall()
+        else:
+            rows = connection.execute(
+                sql("SELECT payload FROM reviewer_reviews WHERE reviewer = ? ORDER BY submitted_at"), (reviewer,)
+            ).fetchall()
+    return [json.loads(row[0]) for row in rows]
+
+
+@app.get("/api/me/reviews")
+def my_reviews(reviewer=Depends(current_reviewer)):
+    blinded = {"pair", "arm", "target_diagnosis", "radiograph_file"}
+    return [{k: v for k, v in r.items() if k not in blinded} for r in read_reviews(reviewer)]
+
+
+# ---------------------------------------------------------------- admin API
+
+@app.post("/api/admin/login")
+def admin_login(payload: Dict[str, Any]):
+    if not ADMIN_CODE:
+        raise HTTPException(status_code=503, detail="Admin page is off: set ADMIN_CODE in the server settings")
+    if not hmac.compare_digest(str(payload.get("code", "")), ADMIN_CODE):
+        raise HTTPException(status_code=401, detail="Wrong admin code")
+    return {"token": make_token("admin", "admin")}
+
+
+@app.get("/api/admin/status")
+def admin_status(_=Depends(require_admin)):
+    reviewers = []
+    for reviewer in REVIEWERS:
+        assigned = questions_for(reviewer)
+        done = reviewed_items(reviewer)
+        reviewers.append({
+            "username": reviewer,
+            "display_name": reviewer_name(reviewer),
+            "code_set": bool(reviewer_code(reviewer)),
+            "pairs": [p for p in PAIRS if reviewer in p],
+            "assigned": len(assigned),
+            "submitted": len(done & {q["_item_id"] for q in assigned}),
+        })
+    needed = sorted({radiograph_file(q) for q in ALL_ITEMS.values() if radiograph_file(q)})
+    return {
+        "reviewers": reviewers,
+        "total_questions": len(ALL_ITEMS),
+        "radiographs_needed": needed,
+        "radiographs_missing": [f for f in needed if not radiograph_available(f)],
+    }
+
+
+CSV_FIELDS = [
+    "reviewer", "pair", "arm", "question_id", "item_id", "target_diagnosis",
+    "radiograph_file", "radiograph_shown", "selected_option", "correct_option",
+    "answered_correctly", "time_to_answer_seconds", "time_to_review_seconds",
+    "total_question_time_seconds", "review_completed", "usefulness",
+    "inappropriate_explanation", "rated_difficulty", "original_difficulty",
+    "distractor_quality_A", "distractor_quality_B", "distractor_quality_C", "distractor_quality_D",
+    "explanation_accuracy_A", "explanation_accuracy_B", "explanation_accuracy_C", "explanation_accuracy_D",
+    "submitted_at",
+]
+
+
+@app.get("/api/admin/reviews")
+def admin_reviews(_=Depends(require_admin)):
     return read_reviews()
 
-# Mount static files for images specifically
-IMAGES_DIR = os.path.join(BASE_DIR, "images")
-os.makedirs(IMAGES_DIR, exist_ok=True)
-app.mount("/images", StaticFiles(directory=IMAGES_DIR), name="images")
 
-# Serve root index.html with no-cache headers
-@app.get("/")
-def read_index():
-    return FileResponse(
-        os.path.join(BASE_DIR, "index.html"),
-        headers={"Cache-Control": "no-store, no-cache, must-revalidate, max-age=0"}
+@app.get("/api/admin/reviews.csv")
+def admin_reviews_csv(_=Depends(require_admin)):
+    buffer = io.StringIO()
+    writer = csv.DictWriter(buffer, fieldnames=CSV_FIELDS)
+    writer.writeheader()
+    for r in read_reviews():
+        dq = r.get("distractor_quality") or {}
+        ea = r.get("explanation_medical_accuracy") or {}
+        row = {field: r.get(field, "") for field in CSV_FIELDS}
+        row["original_difficulty"] = r.get("question_difficulty_label", "")
+        for key in "ABCD":
+            row[f"distractor_quality_{key}"] = dq.get(key, "")
+            row[f"explanation_accuracy_{key}"] = ea.get(key, "")
+        writer.writerow(row)
+    return Response(
+        content="\ufeff" + buffer.getvalue(),
+        media_type="text/csv; charset=utf-8",
+        headers={"Content-Disposition": f'attachment; filename="pulpal_reviews_{datetime.now():%Y-%m-%d}.csv"'},
     )
 
-# Serve other static files like main.js and style.css with no-cache headers
+
+# ---------------------------------------------------------------- pages and files
+
+os.makedirs(RADIOGRAPHS_DIR, exist_ok=True)
+app.mount("/radiographs", StaticFiles(directory=RADIOGRAPHS_DIR), name="radiographs")
+
+NO_CACHE = {"Cache-Control": "no-store, no-cache, must-revalidate, max-age=0"}
+PUBLIC_FILES = {"main.js", "style.css", "admin.js"}
+
+
+@app.get("/")
+def read_index():
+    return FileResponse(os.path.join(BASE_DIR, "index.html"), headers=NO_CACHE)
+
+
+@app.get("/admin")
+def read_admin():
+    return FileResponse(os.path.join(BASE_DIR, "admin.html"), headers=NO_CACHE)
+
+
 @app.get("/{filename}")
 def read_static(filename: str):
-    file_path = os.path.join(BASE_DIR, filename)
-    if os.path.isfile(file_path):
-        return FileResponse(
-            file_path,
-            headers={"Cache-Control": "no-store, no-cache, must-revalidate, max-age=0"}
-        )
-    raise HTTPException(status_code=404, detail="File not found")
+    # Only page assets are public; question sets, databases and code are not.
+    if filename not in PUBLIC_FILES:
+        raise HTTPException(status_code=404, detail="File not found")
+    return FileResponse(os.path.join(BASE_DIR, filename), headers=NO_CACHE)
+
 
 if __name__ == "__main__":
     import uvicorn

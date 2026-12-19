@@ -4,6 +4,8 @@ document.addEventListener('DOMContentLoaded', () => {
     const difficultyBadgeEl = document.getElementById('difficulty-badge');
     const questionImageEl = document.getElementById('question-image');
     const imageLoaderEl = document.getElementById('image-loader');
+    const imageWrapperEl = document.getElementById('image-wrapper');
+    const imageNoteEl = document.getElementById('image-note');
     const questionTextEl = document.getElementById('question-text');
     const optionsContainerEl = document.getElementById('options-container');
     const feedbackPanelEl = document.getElementById('feedback-panel');
@@ -36,7 +38,9 @@ document.addEventListener('DOMContentLoaded', () => {
     let currentSelectedKey = null;
     let currentCorrectKey = null;
     let currentNormalizedOptions = [];
-    let fallbackCasesCache = null;
+    let myCases = [];
+    let authToken = null;
+    let reviewerName = null;
 
     // Per-question Timing State
     let questionLoadedTime = null;
@@ -51,11 +55,26 @@ document.addEventListener('DOMContentLoaded', () => {
     let timerInterval = null;
 
     // Local Storage Key for Reviews
-    const STORAGE_KEY = 'pulpal_question_reviews_v1';
+    const TOKEN_KEY = 'pulpal_reviewer_token_v2';
+    const storageKey = () => `pulpal_reviews_v2_${reviewerName || 'anon'}`;
+
+    function storageGet(key) {
+        try { return localStorage.getItem(key); } catch (e) { return null; }
+    }
+    function storageSet(key, value) {
+        try { localStorage.setItem(key, value); } catch (e) { /* storage unavailable */ }
+    }
+    function storageRemove(key) {
+        try { localStorage.removeItem(key); } catch (e) { /* storage unavailable */ }
+    }
+
+    function authHeaders(extra = {}) {
+        return { ...extra, Authorization: `Bearer ${authToken}` };
+    }
 
     function getStoredReviews() {
         try {
-            const raw = localStorage.getItem(STORAGE_KEY);
+            const raw = storageGet(storageKey());
             return raw ? JSON.parse(raw) : [];
         } catch (e) {
             return [];
@@ -64,23 +83,19 @@ document.addEventListener('DOMContentLoaded', () => {
 
     function saveReviewLocally(reviewObj) {
         const list = getStoredReviews();
-        const idx = list.findIndex(r => r.question_id === reviewObj.question_id);
+        const idx = list.findIndex(r => r.item_id === reviewObj.item_id);
         if (idx >= 0) {
             list[idx] = reviewObj;
         } else {
             list.push(reviewObj);
         }
-        try {
-            localStorage.setItem(STORAGE_KEY, JSON.stringify(list));
-        } catch (e) {
-            console.warn('Could not save review to localStorage', e);
-        }
+        storageSet(storageKey(), JSON.stringify(list));
     }
 
     async function exportReviewsJson() {
         let reviews = getStoredReviews();
         try {
-            const res = await fetch('/api/reviews');
+            const res = await fetch('/api/me/reviews', { headers: authHeaders() });
             if (res.ok) {
                 const serverReviews = await res.json();
                 if (Array.isArray(serverReviews) && serverReviews.length > 0) {
@@ -94,7 +109,7 @@ document.addEventListener('DOMContentLoaded', () => {
         const url = URL.createObjectURL(blob);
         const a = document.createElement('a');
         a.href = url;
-        a.download = `pulpal_reviews_${new Date().toISOString().slice(0, 10)}.json`;
+        a.download = `pulpal_reviews_${reviewerName}_${new Date().toISOString().slice(0, 10)}.json`;
         document.body.appendChild(a);
         a.click();
         document.body.removeChild(a);
@@ -128,7 +143,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
     // Update Progress UI
     function updateProgressUI(totalCases) {
-        const total = totalCases || 30;
+        const total = totalCases || myCases.length || 1;
         const percent = Math.round(((currentQuestionIndex) / total) * 100);
         const clampedPercent = Math.min(100, Math.max(0, percent));
         progressLabelEl.textContent = `Question ${currentQuestionIndex} of ${total}`;
@@ -136,35 +151,10 @@ document.addEventListener('DOMContentLoaded', () => {
         progressBarFillEl.style.width = `${clampedPercent}%`;
     }
 
-    // Fetch from Backend API or Fallback to cases.json
-    async function generateQuestionData(index) {
-        try {
-            const response = await fetch(`/api/case/random?index=${index}`);
-            if (!response.ok) {
-                throw new Error('Network response was not ok');
-            }
-            return await response.json();
-        } catch (err) {
-            try {
-                if (!fallbackCasesCache) {
-                    const res = await fetch('cases.json');
-                    fallbackCasesCache = await res.json();
-                }
-                const caseItem = fallbackCasesCache[index] || fallbackCasesCache[0];
-                return {
-                    ...caseItem,
-                    total_cases_in_db: fallbackCasesCache.length
-                };
-            } catch (fallbackErr) {
-                console.error("Failed to load case from backend API and fallback.", fallbackErr);
-                return {
-                    question: "Error: Could not load case from server. Please ensure the Python backend is running.",
-                    options: { A: "Error", B: "Error", C: "Error", D: "Error" },
-                    option_analysis: {},
-                    total_cases_in_db: 30
-                };
-            }
-        }
+    // This reviewer's assigned questions (loaded once after sign-in)
+    function generateQuestionData(index) {
+        const caseItem = myCases[index];
+        return { ...caseItem, total_cases_in_db: myCases.length };
     }
 
     // Normalize options into [{ key: 'A', text: '...' }, ...]
@@ -183,45 +173,11 @@ document.addEventListener('DOMContentLoaded', () => {
         }));
     }
 
-    // Shuffle the displayed choices and remap their explanations to the new keys.
-    function randomizeQuestionOptions(questionData) {
-        const originalOptions = getNormalizedOptions(questionData);
-        if (originalOptions.length < 2) return questionData;
-
-        const originalCorrectKey = getCorrectOptionKey(questionData, originalOptions);
-        const shuffledOptions = [...originalOptions];
-        for (let i = shuffledOptions.length - 1; i > 0; i--) {
-            const j = Math.floor(Math.random() * (i + 1));
-            [shuffledOptions[i], shuffledOptions[j]] = [shuffledOptions[j], shuffledOptions[i]];
-        }
-
-        const displayKeys = ['A', 'B', 'C', 'D'];
-        const remappedOptions = {};
-        const remappedAnalysis = {};
-        const optionOrder = {};
-
-        shuffledOptions.forEach((option, index) => {
-            const newKey = displayKeys[index] || String(index + 1);
-            remappedOptions[newKey] = option.text;
-            optionOrder[newKey] = option.key;
-            if (questionData.option_analysis && questionData.option_analysis[option.key]) {
-                remappedAnalysis[newKey] = questionData.option_analysis[option.key];
-            }
-        });
-
-        return {
-            ...questionData,
-            options: remappedOptions,
-            option_analysis: Object.keys(remappedAnalysis).length > 0
-                ? remappedAnalysis
-                : questionData.option_analysis,
-            correctAnswerIndex: shuffledOptions.findIndex(option => option.key === originalCorrectKey),
-            option_order: optionOrder
-        };
-    }
-
     // Find correct option key ('A', 'B', 'C', or 'D')
     function getCorrectOptionKey(questionData, normalizedOptions) {
+        if (questionData.correct_answer && questionData.options && questionData.options[questionData.correct_answer]) {
+            return questionData.correct_answer;
+        }
         if (questionData.option_analysis) {
             for (const [key, analysis] of Object.entries(questionData.option_analysis)) {
                 if (analysis && analysis.is_correct) {
@@ -236,8 +192,8 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 
     // Initialize Quiz
-    async function initQuiz() {
-        currentQuestionIndex = 0;
+    async function initQuiz(startIndex = 0) {
+        currentQuestionIndex = startIndex;
         score = 0;
         correctCount = 0;
         incorrectCount = 0;
@@ -245,6 +201,7 @@ document.addEventListener('DOMContentLoaded', () => {
         updateStatsUI();
         startTimer();
         document.querySelector('.exam-dashboard').classList.remove('hidden');
+        document.getElementById('quiz-container').classList.remove('hidden');
         quizCardEl.classList.remove('hidden');
         completionScreenEl.classList.add('hidden');
         loadNextQuestion();
@@ -274,10 +231,16 @@ document.addEventListener('DOMContentLoaded', () => {
         }
         optionsContainerEl.innerHTML = '';
 
-        // Keep image space empty
+        // Clear the previous radiograph
         if (questionImageEl) {
-            questionImageEl.src = '';
+            questionImageEl.removeAttribute('src');
             questionImageEl.classList.add('hidden');
+        }
+        if (imageWrapperEl) {
+            imageWrapperEl.classList.add('empty-image-space');
+        }
+        if (imageNoteEl) {
+            imageNoteEl.classList.add('hidden');
         }
         if (imageLoaderEl) {
             imageLoaderEl.classList.add('hidden');
@@ -287,15 +250,22 @@ document.addEventListener('DOMContentLoaded', () => {
         questionCounterEl.textContent = `Question ${currentQuestionIndex}`;
         questionTextEl.textContent = 'Loading clinical scenario...';
 
-        // Fetch Question Data (0-based index)
-        currentQuestionData = randomizeQuestionOptions(
-            await generateQuestionData(currentQuestionIndex - 1)
-        );
+        // Options keep the order set in the question file (already shuffled with a fixed seed)
+        currentQuestionData = generateQuestionData(currentQuestionIndex - 1);
         updateProgressUI(currentQuestionData.total_cases_in_db);
 
-        // Update Question Header (do not show original difficulty rating)
-        const displayId = currentQuestionData.question_id || currentQuestionIndex;
-        questionCounterEl.textContent = `Question ${displayId}`;
+        // Question number in this reviewer's own order (arm and source id stay hidden)
+        questionCounterEl.textContent = `Question ${currentQuestionIndex} of ${myCases.length}`;
+
+        // Radiograph assigned to this question, if any
+        if (currentQuestionData.image && questionImageEl) {
+            const parts = currentQuestionData.image.split('/');
+            questionImageEl.src = parts.map(encodeURIComponent).join('/');
+            questionImageEl.classList.remove('hidden');
+            if (imageWrapperEl) imageWrapperEl.classList.remove('empty-image-space');
+        } else if (currentQuestionData.image_missing && imageNoteEl) {
+            imageNoteEl.classList.remove('hidden');
+        }
 
         // Update Question Text
         questionTextEl.textContent = currentQuestionData.question;
@@ -660,7 +630,9 @@ document.addEventListener('DOMContentLoaded', () => {
             : Number((currentTimeToAnswerSec + timeToReviewSec).toFixed(2));
 
         const payload = {
-            question_id: currentQuestionData.question_id || currentQuestionIndex,
+            item_id: currentQuestionData.item_id,
+            question_id: currentQuestionData.question_id,
+            position_in_my_list: currentQuestionIndex,
             question_difficulty_label: currentQuestionData.difficulty || null,
             selected_option: currentSelectedKey,
             correct_option: currentCorrectKey,
@@ -686,16 +658,28 @@ document.addEventListener('DOMContentLoaded', () => {
         try {
             const response = await fetch('/api/review', {
                 method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
+                headers: authHeaders({ 'Content-Type': 'application/json' }),
                 body: JSON.stringify(payload)
             });
+            if (response.status === 401) {
+                showLogin('Your session has ended. Please sign in again; your answer for this question was not saved.');
+                return false;
+            }
             if (!response.ok) {
                 throw new Error(`Review API returned ${response.status}`);
             }
         } catch (err) {
-            console.warn('Could not post review to server, stored in localStorage.', err);
+            console.warn('Could not post review to server.', err);
+            if (reviewValidationMsgEl) {
+                reviewValidationMsgEl.textContent = 'Could not save this review. Check your connection and press the button again.';
+                reviewValidationMsgEl.classList.remove('hidden');
+            }
+            return false;
         }
 
+        if (myCases[currentQuestionIndex - 1]) {
+            myCases[currentQuestionIndex - 1].reviewed = true;
+        }
         return true;
     }
 
@@ -708,8 +692,8 @@ document.addEventListener('DOMContentLoaded', () => {
             document.querySelector('.exam-dashboard').classList.add('hidden');
             quizCardEl.classList.add('hidden');
             completionScreenEl.classList.remove('hidden');
-            document.getElementById('final-score').textContent = score;
-            document.getElementById('total-questions').textContent = `/ ${currentQuestionData.total_cases_in_db}`;
+            document.getElementById('final-score').textContent = myCases.filter(c => c.reviewed).length;
+            document.getElementById('total-questions').textContent = `/ ${myCases.length} reviewed`;
             clearInterval(timerInterval);
         } else {
             loadNextQuestion();
@@ -719,9 +703,93 @@ document.addEventListener('DOMContentLoaded', () => {
 
     // Restart event
     restartBtnEl.addEventListener('click', () => {
-        initQuiz();
+        initQuiz(0);
     });
 
-    // Start
-    initQuiz();
+    // ---------------- Sign-in ----------------
+    const loginScreenEl = document.getElementById('login-screen');
+    const loginFormEl = document.getElementById('login-form');
+    const loginErrorEl = document.getElementById('login-error');
+    const loginUsernameEl = document.getElementById('login-username');
+    const loginCodeEl = document.getElementById('login-code');
+    const userBarEl = document.getElementById('user-bar');
+    const userNameEl = document.getElementById('user-name');
+    const logoutBtnEl = document.getElementById('logout-btn');
+
+    function showLogin(message) {
+        authToken = null;
+        reviewerName = null;
+        storageRemove(TOKEN_KEY);
+        if (timerInterval) clearInterval(timerInterval);
+        document.querySelector('.exam-dashboard').classList.add('hidden');
+        document.getElementById('quiz-container').classList.add('hidden');
+        userBarEl.classList.add('hidden');
+        loginScreenEl.classList.remove('hidden');
+        loginCodeEl.value = '';
+        if (message) {
+            loginErrorEl.textContent = message;
+            loginErrorEl.classList.remove('hidden');
+        } else {
+            loginErrorEl.classList.add('hidden');
+        }
+    }
+
+    async function startSession(token) {
+        authToken = token;
+        const res = await fetch('/api/me/cases', { headers: authHeaders() });
+        if (!res.ok) {
+            showLogin(res.status === 401 ? '' : 'Could not load your questions. Please try again.');
+            return;
+        }
+        const data = await res.json();
+        reviewerName = data.username;
+        myCases = data.cases || [];
+        storageSet(TOKEN_KEY, token);
+        userNameEl.textContent = data.display_name;
+        userBarEl.classList.remove('hidden');
+        loginScreenEl.classList.add('hidden');
+
+        const firstOpen = myCases.findIndex(c => !c.reviewed);
+        if (myCases.length === 0) {
+            showLogin('No questions are assigned to this reviewer.');
+        } else if (firstOpen === -1) {
+            document.getElementById('quiz-container').classList.remove('hidden');
+            quizCardEl.classList.add('hidden');
+            completionScreenEl.classList.remove('hidden');
+            document.getElementById('final-score').textContent = myCases.length;
+            document.getElementById('total-questions').textContent = `/ ${myCases.length} reviewed`;
+        } else {
+            initQuiz(firstOpen);
+        }
+    }
+
+    loginFormEl.addEventListener('submit', async (event) => {
+        event.preventDefault();
+        loginErrorEl.classList.add('hidden');
+        try {
+            const res = await fetch('/api/login', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ username: loginUsernameEl.value, code: loginCodeEl.value })
+            });
+            const data = await res.json();
+            if (!res.ok) {
+                showLogin(data.detail || 'Sign-in failed');
+                return;
+            }
+            await startSession(data.token);
+        } catch (e) {
+            showLogin('Could not reach the server. Please try again.');
+        }
+    });
+
+    logoutBtnEl.addEventListener('click', () => showLogin());
+
+    // Start: reuse a saved sign-in if there is one
+    const savedToken = storageGet(TOKEN_KEY);
+    if (savedToken) {
+        startSession(savedToken);
+    } else {
+        showLogin();
+    }
 });

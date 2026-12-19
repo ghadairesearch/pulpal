@@ -7,7 +7,7 @@
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
-    <link rel="stylesheet" href="style.css?v=19">
+    <link rel="stylesheet" href="style.css?v=20">
 </head>
 <body>
     <div class="app-container">
@@ -17,9 +17,31 @@
                     <span class="main-title">Interactive Pulpal & Periapical Diagnosis Tutor</span>
                 </div>
             </div>
+            <div class="user-bar hidden" id="user-bar">
+                <span>Signed in as <strong id="user-name"></strong></span>
+                <button class="link-btn" id="logout-btn" type="button">Sign out</button>
+            </div>
         </header>
 
-        <div class="exam-dashboard glass-panel">
+        <div class="login-screen" id="login-screen">
+            <form class="login-card glass-panel" id="login-form">
+                <h2>Reviewer sign-in</h2>
+                <p class="login-hint">Choose your reviewer letter and enter the access code you were given.</p>
+                <label for="login-username">Reviewer</label>
+                <select id="login-username" required>
+                    <option value="">Select…</option>
+                    <option value="A">Reviewer A</option>
+                    <option value="B">Reviewer B</option>
+                    <option value="C">Reviewer C</option>
+                </select>
+                <label for="login-code">Access code</label>
+                <input type="password" id="login-code" autocomplete="current-password" required>
+                <div class="login-error hidden" id="login-error"></div>
+                <button class="btn-primary action-btn" type="submit" id="login-btn">Sign in</button>
+            </form>
+        </div>
+
+        <div class="exam-dashboard glass-panel hidden">
             <div class="exam-progress">
                 <div class="progress-text">
                     <span id="progress-text-label">Question 1 of 30</span>
@@ -34,7 +56,7 @@
             </div>
         </div>
 
-        <main class="quiz-container">
+        <main class="quiz-container hidden" id="quiz-container">
 
             <div class="quiz-card" id="quiz-card">
                 <!-- Upper Section: Question (Left) and Image Space (Right, kept empty) -->
@@ -48,7 +70,8 @@
                     
                     <div class="image-area">
                         <div class="image-wrapper empty-image-space" id="image-wrapper">
-                            <img id="question-image" src="" alt="" class="hidden">
+                            <img id="question-image" src="" alt="Radiograph for this case" class="hidden">
+                            <div class="image-note hidden" id="image-note">Radiograph not available</div>
                             <div class="image-loader hidden" id="image-loader"></div>
                         </div>
                     </div>
@@ -81,17 +104,18 @@
             <div class="completion-screen hidden" id="completion-screen">
                 <div class="completion-card glass-panel">
                     <h2>Quiz & Review Completed!</h2>
-                    <p>You have finished all available cases and submitted your ratings.</p>
+                    <p>You have reached the end of your assigned questions. Your ratings are saved.</p>
                     <div class="score-display">
                         <span class="score-value" id="final-score">0</span>
                         <span class="score-total" id="total-questions">/ 0</span>
                     </div>
-                    <button class="btn-primary action-btn" id="restart-btn">Restart Quiz</button>
+                    <button class="btn-primary action-btn" id="restart-btn">Go through my questions again</button>
+                    <button class="btn-secondary action-btn" id="export-final-btn" type="button">Download my reviews</button>
                 </div>
             </div>
         </main>
     </div>
 
-    <script src="main.js?v=22"></script>
+    <script src="main.js?v=23"></script>
 </body>
 </html>

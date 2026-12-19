@@ -1,0 +1,51 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Pulpal - Admin</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="style.css?v=20">
+</head>
+<body>
+    <div class="app-container">
+        <header class="app-header">
+            <div class="logo">
+                <div class="logo-text">
+                    <span class="main-title">Pulpal review progress</span>
+                </div>
+            </div>
+            <div class="user-bar hidden" id="admin-bar">
+                <button class="link-btn" id="admin-logout" type="button">Sign out</button>
+            </div>
+        </header>
+
+        <div class="login-screen" id="admin-login-screen">
+            <form class="login-card glass-panel" id="admin-login-form">
+                <h2>Admin sign-in</h2>
+                <label for="admin-code">Admin code</label>
+                <input type="password" id="admin-code" autocomplete="current-password" required>
+                <div class="login-error hidden" id="admin-login-error"></div>
+                <button class="btn-primary action-btn" type="submit">Sign in</button>
+            </form>
+        </div>
+
+        <div class="admin-panel glass-panel hidden" id="admin-panel">
+            <table class="admin-table">
+                <thead>
+                    <tr><th>Reviewer</th><th>Question sets</th><th>Reviewed</th><th>Access code</th></tr>
+                </thead>
+                <tbody id="reviewer-rows"></tbody>
+            </table>
+            <div class="admin-warning hidden" id="missing-images"></div>
+            <div class="admin-actions">
+                <button class="btn-primary action-btn" id="download-csv" type="button">Download all reviews (CSV)</button>
+                <button class="btn-secondary action-btn" id="download-json" type="button">Download all reviews (JSON)</button>
+            </div>
+        </div>
+    </div>
+    <script src="admin.js?v=1"></script>
+</body>
+</html>
